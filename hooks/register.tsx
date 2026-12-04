@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Item, Row, SessionFile } from '../types'
-import { VIEWS, inView, isHumanOwner, matches, parseScan, parseTitle, rank, rowKey } from './board'
+import { VIEWS, findRow, inView, isHumanOwner, matches, parseScan, parseTitle, rank, rowKey } from './board'
 
 const PANE = 'agent-todos'
 const rowsAtom = atom({ plugin: 'agent-todos', key: 'rows' } as const, [] as Row[])
@@ -12,7 +12,8 @@ const viewAtom = atom({ plugin: 'agent-todos', key: 'view' } as const, 'all')
 const selAtom = atom({ plugin: 'agent-todos', key: 'selected' } as const, '')
 
 const GUIDE = `## Agent todo board
-The person sees one board of every agent's todos in this project. When something can only be done by the person (a login, a secret, a purchase, a decision, a physical action, an approval), call \`mcp__agent-todos__human_todo\` with a short imperative title and a priority (0 urgent … 3 someday) instead of only mentioning it in prose. Mark a task as the person's with TaskUpdate owner "user", or prefix its subject with "[you]". "P0".."P3" in a subject sets its priority.`
+The person sees one board of every agent's todos in this project. When something can only be done by the person (a login, a secret, a purchase, a decision, a physical action, an approval), call \`mcp__agent-todos__human_todo\` with a short imperative title and a priority (0 urgent … 3 someday) instead of only mentioning it in prose. Mark a task as the person's with TaskUpdate owner "user", or prefix its subject with "[you]". "P0".."P3" in a subject sets its priority.
+When an item on the board is finished or no longer applies, tick it off or change it with \`mcp__agent-todos__todo_update\` (ids from \`mcp__agent-todos__todo_list\`), and say in your answer what you changed. That includes one of the person's items when you can verify it is done; leave it alone when you cannot.`
 
 type $ = EngineInterface
 
@@ -66,6 +67,7 @@ async function refresh($: $) {
   await update($, rootAtom, () => root)
   const mine = rows.filter(r => r.isHuman).length
   await $.ui.status(mine ? `★ ${mine} on you` : undefined)
+  return rows
 }
 
 async function tickDone($: $, row: Row) {
@@ -141,6 +143,29 @@ export const register: Register = on => {
       },
       isDeferred: false,
     })
+    await $.tool.register({
+      name: 'todo_list',
+      description: 'List the open items on the person\'s todo board for this project (theirs and every agent\'s), with the id todo_update takes.',
+      inputSchema: { type: 'object', properties: {} },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'todo_update',
+      description:
+        'Tick off or change an item on the person\'s todo board: set it done when it is finished, removed when it no longer applies, open to bring a ticked item back, or change its priority. Title, note and in_progress/pending only on items of your own session. Ids come from todo_list.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'The item id from todo_list (or the id human_todo returned)' },
+          status: { type: 'string', enum: ['done', 'removed', 'open', 'in_progress', 'pending'] },
+          priority: { type: 'integer', minimum: 0, maximum: 3, description: '0 urgent, 1 high, 2 normal, 3 someday' },
+          title: { type: 'string' },
+          note: { type: 'string' },
+        },
+        required: ['id'],
+      },
+      isDeferred: false,
+    })
     await editMine($, items => items) // announce this session
     await $.clock.every(5000, () => refresh($))
     return next(e)
@@ -177,6 +202,56 @@ export const register: Register = on => {
     }])
     return { result: `Added to the person's board (${id}). They tick it off there.` }
   }).catch(() => ({ deny: 'agent-todos could not save the item' }))
+
+  on('tool.call', { tool: 'mcp__agent-todos__todo_list' }, async $ => {
+    const rows = await refresh($)
+    const line = (r: Row) =>
+      `${rowKey(r)} | ${r.isHuman ? 'the person' : r.agent} | P${r.priority} | ${r.isBlocked ? 'blocked' : r.status} | ${r.title}${r.note ? ` (${r.note})` : ''}`
+    return { result: rows.length ? `id | whose | priority | status | title\n${rows.map(line).join('\n')}` : 'The board has no open items.' }
+  }).catch(() => ({ deny: 'agent-todos could not read the board' }))
+
+  on('tool.call', { tool: 'mcp__agent-todos__todo_update' }, async ($, e) => {
+    const a = e as unknown as { id?: unknown; status?: unknown; priority?: unknown; title?: unknown; note?: unknown }
+    if (typeof a.id !== 'string' || !a.id.trim()) return { deny: 'id is required (see todo_list)' }
+    const id = a.id.trim()
+    if (a.status === 'open') {
+      // a ticked item is not on the board any more, so it is found in the done list, not among the rows
+      const done = ((await $.store.get('done')) as string[] | undefined) ?? []
+      const left = done.filter(k => k !== id && !k.endsWith(`:${id}`))
+      if (left.length === done.length) return { deny: `"${id}" is not ticked off.` }
+      await $.store.set('done', left)
+      await refresh($)
+      return { result: `Back on the board: ${id}.` }
+    }
+    const row = findRow(await refresh($), id)
+    if (!row) return { deny: `No open item "${id}" on the board. Call todo_list for the ids.` }
+    const isMine = row.sessionId === (await $.session.id()) && !row.id.startsWith('scan:')
+    const title = typeof a.title === 'string' && a.title.trim() ? a.title.trim() : undefined
+    const note = typeof a.note === 'string' ? a.note : undefined
+    const status = a.status === 'in_progress' || a.status === 'pending' ? a.status : undefined
+    if (!isMine && (title || note !== undefined || status))
+      return { deny: 'Only the session that owns an item can change its title, note or in_progress/pending. You can set it done or removed, or change its priority.' }
+    const changed: string[] = []
+    if (title || note !== undefined || status) {
+      await editMine($, items => items.map(i => (i.id === row.id ? { ...i, ...(title && { title }), ...(note !== undefined && { note }), ...(status && { status }) } : i)))
+      changed.push('updated')
+    }
+    const p = Number(a.priority)
+    if (a.priority !== undefined && Number.isInteger(p) && p >= 0 && p <= 3) {
+      await setPrio($, row, p)
+      changed.push(`P${p}`)
+    }
+    if (a.status === 'removed' && isMine) {
+      await editMine($, items => items.filter(i => i.id !== row.id))
+      changed.push('removed')
+    } else if (a.status === 'done' || a.status === 'removed') {
+      // another session's item cannot be deleted from here (each session writes only its own file): ticking hides it for good
+      await tickDone($, row)
+      changed.push('ticked off')
+    }
+    if (!changed.length) return { deny: 'Nothing to change: give a status, priority, title or note.' }
+    return { result: `"${title ?? row.title}": ${changed.join(', ')}.` }
+  }).catch(() => ({ deny: 'agent-todos could not save the change' }))
 
   on('tool.call', { tool: 'TaskCreate' }, async ($, e, next) => {
     const r = await next(e)

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Item, SessionFile } from '../types'
-import { inView, matches, parseScan, parseTitle, rank } from './board'
+import { findRow, inView, matches, parseScan, parseTitle, rank } from './board'
 
 const item = (id: string, over: Partial<Item> = {}): Item =>
   ({ id, title: id, status: 'pending', priority: 2, isHuman: false, blockedBy: [], agent: 'main', ...over })
@@ -87,4 +87,13 @@ test('scan items: one row across sessions, done sticks by repo', () => {
   ]
   expect(rank(files, '/p', new Set(['a', 'b']), new Set()).length).toBe(1)
   expect(rank(files, '/p', new Set(['a', 'b']), new Set(['scan:md:a.md:x'])).length).toBe(0)
+})
+
+test('findRow: full key, bare id when unique, never a guess', () => {
+  const rows = [{ sessionId: 'a', id: 'human:1' }, { sessionId: 'b', id: 'human:1' }, { sessionId: 'a', id: 'task:2' }, { sessionId: 'a', id: 'scan:md:x:y' }]
+  expect(findRow(rows, 'b:human:1')).toBe(rows[1])
+  expect(findRow(rows, 'task:2')).toBe(rows[2])
+  expect(findRow(rows, 'scan:md:x:y')).toBe(rows[3])
+  expect(findRow(rows, 'human:1')).toBe(undefined) // two sessions have it
+  expect(findRow(rows, 'nope')).toBe(undefined)
 })

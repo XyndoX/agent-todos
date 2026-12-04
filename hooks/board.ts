@@ -37,6 +37,14 @@ const open = (i: Item) => i.status !== 'completed'
 /** Scan items belong to the repo, not the session that found them: ticking one off sticks across sessions. */
 export const rowKey = (r: { sessionId: string; id: string }) => (r.id.startsWith('scan:') ? r.id : `${r.sessionId}:${r.id}`)
 
+/** The row an agent means: the full key from todo_list, or a bare item id when only one row has it. */
+export function findRow<R extends { sessionId: string; id: string }>(rows: R[], id: string): R | undefined {
+  const exact = rows.find(r => rowKey(r) === id)
+  if (exact) return exact
+  const bare = rows.filter(r => r.id === id)
+  return bare.length === 1 ? bare[0] : undefined
+}
+
 // The marker must open the line or a comment, so prose like "closes the INTEGRATION TODO in x" is skipped.
 const MARK_RE = /(?:^|\/\/|\/\*|<!--|#|--|;|\*|\{)\s*(TODO|FIXME|HACK|XXX)\b\s*(?:\([^)]*\))?\s*[:\-]?\s*(.*)$/
 const BOX_RE = /^\s*(?:[-*+]|\d+\.)\s+\[ \]\s+(.*)$/

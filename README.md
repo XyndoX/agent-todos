@@ -76,6 +76,15 @@ Each session running the mod copies its agents' `TaskCreate`, `TaskUpdate` and `
 
 An agent's items disappear when its session ends. Yours stay until you tick them off.
 
+## Agents can tick items off too
+
+Two more tools let an agent keep the board true:
+
+- `todo_list` lists the open items with their ids.
+- `todo_update` sets an item `done` (finished), `removed` (no longer applies) or `open` (bring a ticked item back), or changes its priority. An agent can change the title, note and `in_progress`/`pending` only on items of its own session.
+
+The mod tells agents to tick off one of your items only when they can verify it is done, and to say what they changed. A ticked item shows the same `✓` toast as when you tick it.
+
 ## Develop
 
 ```
